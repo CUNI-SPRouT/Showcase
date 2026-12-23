@@ -1,0 +1,615 @@
+---
+title: "Showcase Report"
+format: 
+  html:
+    embed-resources: true
+params:
+  selected_species: "Arnica montana"
+
+date: "`r Sys.Date()`"
+author: "Ondřej Mottl and student collaborators"
+---
+
+```{r}
+#| label: setup
+#| include: false
+#| echo: false
+#| message: false
+#| warning: false
+library(here)
+
+here::i_am("R/03_Report/_Report.qmd")
+
+source(
+  here::here("R/___setup_project___.R")
+)
+```
+
+The goal is create a publication-ready HTML report with predicted distribution of [`r params$selected_species`]{.bold .italic} across Czechia using Species Distribution Modelling (SDM).
+
+## Data preparation
+
+### Climate data
+
+```{r}
+#| label: download_climate_data
+#| echo: false
+#| output: false
+run_script(
+  script_path = "R/01_Data_processing/01_Download_data_climate.R",
+  quit_if_detected = "Data/Processed/Climate/data_bioclim.rds"
+)
+```
+
+```{r}
+#| label: test_presence_of_climate_data
+#| echo: false
+if (
+  "Data/Processed/Climate/data_bioclim.rds" %>%
+    here::here() %>%
+    file.exists()
+) {
+  usethis::ui_done(
+    "Climate data successfully downloaded and processed."
+  )
+} else {
+  usethis::ui_stop(
+    "Climate data not found. Please check the data download and processing script."
+  )
+}
+```
+
+```{r}
+#| label: plot_climate_data
+#| echo: false
+
+data_bioclim <-
+  readr::read_rds(
+    here::here("Data/Processed/Climate/data_bioclim.rds")
+  )
+
+data_bioclim %>%
+  ggplot2::ggplot() +
+  ggplot2::geom_raster(
+    mapping = ggplot2::aes(
+      x = long,
+      y = lat,
+      fill = wc2_1_30s_bio_1
+    )
+  ) +
+  ggplot2::borders(
+    "world",
+    colour = "black",
+    fill = NA
+  ) +
+  ggplot2::scale_fill_viridis_c() +
+  ggplot2::coord_quickmap(
+    xlim = c(x_lim[1], x_lim[2]),
+    ylim = c(y_lim[1], y_lim[2])
+  ) +
+  ggplot2::labs(
+    title = "Mean Annual Temperature of Czechia",
+    x = "Longitude",
+    y = "Latitude",
+    fill = "MAT (°C)"
+  ) +
+  theme_minimal()
+```
+
+### Species occurrence data
+
+Our sample species will be the [`r params$selected_species`]{.bold .italic}. Distribution data will be obtained from [Global Biodiversity Information Facility (gbif)](https://www.gbif.org/).
+
+```{r}
+#| label: download_species_data
+#| echo: false
+#| output: false
+run_script(
+  script_path = "R/01_Data_processing/02_Download_data_species.R",
+  quit_if_detected = paste0(
+    "Data/Processed/Species/data_species_",
+    janitor::make_clean_names(params$selected_species),
+    ".rds"
+  )
+)
+```
+
+
+```{r}
+#| label: test_presence_of_species_data
+#| echo: false
+if (
+  paste0(
+    "Data/Processed/Species/data_species_",
+    janitor::make_clean_names(params$selected_species),
+    ".rds"
+  ) %>%
+    here::here() %>%
+    file.exists()
+) {
+  usethis::ui_done(
+    "Species data successfully downloaded."
+  )
+} else {
+  usethis::ui_stop(
+    "Species data not found. Please check the data download and processing script."
+  )
+}
+```
+
+```{r}
+#| label: filter_species_data
+#| echo: false
+#| output: false
+run_script(
+  script_path = "R/01_Data_processing/03_Filter_species_data.R",
+  quit_if_detected = paste0(
+    "Data/Processed/Species/data_species_",
+    janitor::make_clean_names(params$selected_species),
+    "_filtered.rds"
+  )
+)
+```
+
+```{r}
+#| label: test_presence_of_species_data_filtered
+#| echo: false
+if (
+  paste0(
+    "Data/Processed/Species/data_species_",
+    janitor::make_clean_names(params$selected_species),
+    "_filtered.rds"
+  ) %>%
+    here::here() %>%
+    file.exists()
+) {
+  usethis::ui_done(
+    "Species data successfully processed."
+  )
+} else {
+  usethis::ui_stop(
+    "Filtered species data not found. Try selectiong more common species."
+  )
+}
+```
+
+```{r}
+#| label: plot_species_data
+#| echo: false
+
+data_selected_species_filtered <-
+  here::here(
+    paste0(
+      "Data/Processed/Species/data_species_",
+      janitor::make_clean_names(params$selected_species),
+      "_filtered.rds"
+    )
+  ) %>%
+  readr::read_rds()
+
+data_selected_species_filtered %>%
+  dplyr::filter(
+    occurrence_status %in% c("PRESENT", "DETECTED")
+  ) %>%
+  ggplot2::ggplot() +
+  ggplot2::borders(
+    "world",
+    colour = "black",
+    fill = "grey90"
+  ) +
+  ggplot2::geom_point(
+    mapping = ggplot2::aes(
+      x = decimal_longitude,
+      y = decimal_latitude,
+    ),
+    alpha = 0.5,
+    size = 1
+  ) +
+  ggplot2::coord_quickmap(
+    xlim = c(x_lim[1], x_lim[2]),
+    ylim = c(y_lim[1], y_lim[2])
+  ) +
+  ggplot2::labs(
+    title = paste0("Occurrences of ", params$selected_species),
+    x = "Longitude",
+    y = "Latitude"
+  ) +
+  theme_minimal()
+```
+
+## Modeling 
+
+### Pseudo-absences
+
+For a simple correlative SDM we already have presence data of [`r params$selected_species`]{.bold .italic} but we are missing absences. As we cannot obtain true absences of [`r params$selected_species`]{.bold .italic} all over Czechia, we will create pseudo-absences, which are essentially randomly drawn points across our study area. It is advisable to choose roughly the same number of pseudo-absences and presences.
+
+```{r}
+#| label: generate_pseudo_absences
+#| echo: false
+#| output: false
+run_script(
+  script_path = "R/02_Main_analyses/01_Generate_pseudo_absences.R",
+  quit_if_detected = paste0(
+    "Data/Processed/Species/data_species_",
+    janitor::make_clean_names(params$selected_species),
+    "_absences.rds"
+  )
+)
+```
+
+```{r}
+#| label: test_presence_of_pseudo_absences
+#| echo: false
+if (
+  paste0(
+    "Data/Processed/Species/data_species_",
+    janitor::make_clean_names(params$selected_species),
+    "_absences.rds"
+  ) %>%
+    here::here() %>%
+    file.exists()
+) {
+  usethis::ui_done(
+    "Pseudo-absences successfully generated."
+  )
+} else {
+  usethis::ui_stop(
+    "Pseudo-absences not found. Please check the pseudo-absence generation script."
+  )
+}
+```
+
+```{r}
+#| label: plot_pseudo_absences
+#| echo: false
+
+data_pseudo_absences_coords <-
+  readr::read_rds(
+    here::here(paste0(
+      "Data/Processed/Species/data_species_",
+      janitor::make_clean_names(params$selected_species),
+      "_absences.rds"
+    ))
+  )
+
+data_pseudo_absences_coords %>%
+  ggplot2::ggplot() +
+  ggplot2::borders(
+    "world",
+    colour = "black",
+    fill = "grey90"
+  ) +
+  ggplot2::geom_point(
+    mapping = ggplot2::aes(
+      x = long,
+      y = lat,
+    ),
+    alpha = 0.5,
+    size = 1,
+    color = "red",
+    shape = 13
+  ) +
+  ggplot2::coord_quickmap(
+    xlim = c(x_lim[1], x_lim[2]),
+    ylim = c(y_lim[1], y_lim[2])
+  ) +
+  ggplot2::labs(
+    title = paste0("Pseudo-absences of ", params$selected_species),
+    x = "Longitude",
+    y = "Latitude"
+  ) +
+  theme_minimal()
+```
+
+### Split data for modeling
+
+Now, we will use 80% of the data for model training and set aside 20% of the data for testing.
+
+```{r}
+#| label: prepare_data_modeling
+#| echo: false
+#| output: false
+run_script(
+  script_path = "R/02_Main_analyses/02_Prepare_data_modeling.R",
+  quit_if_detected = paste0(
+    "Data/Processed/Modeling/data_to_model_",
+    janitor::make_clean_names(params$selected_species),
+    ".rds"
+  )
+)
+```
+
+```{r}
+#| label: test_presence_of_data_modeling
+#| echo: false
+if (
+  paste0(
+    "Data/Processed/Modeling/data_to_model_",
+    janitor::make_clean_names(params$selected_species),
+    ".rds"
+  ) %>%
+    here::here() %>%
+    file.exists()
+) {
+  usethis::ui_done(
+    "Data for modeling successfully prepared."
+  )
+} else {
+  usethis::ui_stop(
+    "Data for modeling not found. Please check the data preparation script."
+  )
+}
+```
+
+### Build generalized linear model (GLM)
+
+The GLM uses the presences and pseudo-absences as the response variable and uses the bioclimatic variables as predictors. As the presences and pseudo-absences only consist of zeros and ones we use the family "binomial".
+
+```{r}
+#| label: run_model
+#| echo: false
+#| output: false
+run_script(
+  script_path = "R/02_Main_analyses/03_Run_model.R",
+  quit_if_detected = paste0(
+    "Data/Processed/Modeling/model_",
+    janitor::make_clean_names(params$selected_species),
+    ".rds"
+  )
+)
+```
+
+```{r}
+#| label: test_presence_model
+#| echo: false
+if (
+  paste0(
+    "Data/Processed/Modeling/model_",
+    janitor::make_clean_names(params$selected_species),
+    ".rds"
+  ) %>%
+    here::here() %>%
+    file.exists()
+) {
+  usethis::ui_done(
+    "Model successfully built."
+  )
+} else {
+  usethis::ui_stop(
+    "Model not found. Please check the modeling script."
+  )
+}
+```
+
+Here is a description of the model:
+
+```{r}
+#| label: report_model
+#| echo: false
+#| message: false
+#| warning: false
+mod_full <-
+  paste0(
+    "Data/Processed/Modeling/model_",
+    janitor::make_clean_names(params$selected_species),
+    ".rds"
+  ) %>%
+  here::here() %>%
+  readr::read_rds() %>%
+  purrr::chuck("full_model")
+
+report_model <-
+  report::report_model(mod_full)
+
+report_performance <-
+  report::report_performance(mod_full)
+
+```
+
+`r report_model`
+
+`r report_performance`
+
+#### Model evaluation
+
+```{r}
+#| label: evaluate_model
+#| echo: false
+#| output: false
+run_script(
+  script_path = "R/02_Main_analyses/04_Prediction_and_evaluation.R",
+  quit_if_detected = paste0(
+    "Data/Processed/Modeling/model_eval_",
+    janitor::make_clean_names(params$selected_species),
+    ".rds"
+  )
+)
+```
+
+```{r}
+#| label: test_presence_of_model_evaluation
+#| echo: false
+if (
+  paste0(
+    "Data/Processed/Modeling/model_eval_",
+    janitor::make_clean_names(params$selected_species),
+    ".rds"
+  ) %>%
+    here::here() %>%
+    file.exists()
+) {
+  usethis::ui_done(
+    "Model successfully evaluated."
+  )
+} else {
+  usethis::ui_stop(
+    "Evaluation not found. Please check the evaluation script."
+  )
+}
+```
+
+We can now look at the evaluation statistics of our model:
+
+```{r}
+#| label: report_model_evaluation
+#| echo: false
+
+model_evaluation <-
+  paste0(
+    "Data/Processed/Modeling/model_eval_",
+    janitor::make_clean_names(params$selected_species),
+    ".rds"
+  ) %>%
+  here::here() %>%
+  readr::read_rds()
+
+model_evaluation@stats %>%
+  tinytable::tt()
+```
+
+We can also compare the model to a NULL model based on parsimony (using AIC):
+
+```{r}
+#| label: report_model_aic_comparison
+#| echo: false
+
+model_null <-
+  paste0(
+    "Data/Processed/Modeling/model_",
+    janitor::make_clean_names(params$selected_species),
+    ".rds"
+  ) %>%
+  here::here() %>%
+  readr::read_rds() %>%
+  purrr::chuck("null_model")
+
+AIC(
+  model_null,
+  mod_full
+) %>%
+  tibble::rownames_to_column("model") %>%
+  dplyr::mutate(
+    delta_AIC = min(AIC) - AIC
+  ) %>%
+  dplyr::arrange(dplyr::desc(delta_AIC)) %>%
+  tinytable::tt()
+```
+
+## Binary predictions
+
+The predicted occurrences for *`r params$selected_species`* are based on occurrence probabilities ranging between 0 and 1. To communicate our outcome is can help to translate the occurrence probability map into a binary map where we define a cell to be suitable for a species (1) or not (0). To obtain such a map we need to define a threshold that divides those two categories.
+
+
+```{r}
+#| label: predict_model
+#| echo: false
+#| output: false
+run_script(
+  script_path = "R/02_Main_analyses/04_Prediction_and_evaluation.R",
+  quit_if_detected = paste0(
+    "Data/Processed/Prediction/data_predict_",
+    janitor::make_clean_names(params$selected_species),
+    ".rds"
+  )
+)
+```
+
+```{r}
+#| label: test_presence_of_model_predictions
+#| echo: false
+if (
+  paste0(
+    "Data/Processed/Prediction/data_predict_",
+    janitor::make_clean_names(params$selected_species),
+    ".rds"
+  ) %>%
+    here::here() %>%
+    file.exists()
+) {
+  usethis::ui_done(
+    "Model successfully predicted."
+  )
+} else {
+  usethis::ui_stop(
+    "Prediction not found. Please check the evaluation script."
+  )
+}
+```
+
+
+```{r}
+#| label: plot the final map
+#| echo: false
+data_predict <-
+  paste0(
+    "Data/Processed/Prediction/data_predict_",
+    janitor::make_clean_names(params$selected_species),
+    ".rds"
+  ) %>%
+  here::here() %>%
+  readr::read_rds()
+
+data_to_model <-
+  paste0(
+    "Data/Processed/Modeling/data_to_model_",
+    janitor::make_clean_names(params$selected_species),
+    ".rds"
+  ) %>%
+  here::here() %>%
+  readr::read_rds() %>%
+  dplyr::bind_rows()
+
+ggplot2::ggplot(
+  mapping = ggplot2::aes(
+    x = long,
+    y = lat
+  )
+) +
+  ggplot2::borders(
+    fill = "grey90",
+    col = "black"
+  ) +
+  ggplot2::geom_raster(
+    data = data_predict,
+    mapping = ggplot2::aes(
+      fill = as.factor(predict_binary)
+    ),
+    alpha = 0.5
+  ) +
+  ggplot2::borders(
+    fill = NA,
+    col = "black"
+  ) +
+  ggplot2::geom_point(
+    data = data_to_model,
+    mapping = ggplot2::aes(
+      col = as.factor(presence),
+      shape = as.factor(presence)
+    ),
+    alpha = 0.5,
+    size = 1,
+  ) +
+  ggplot2::scale_fill_manual(
+    values = c("1" = "olivedrab", "0" = "grey70")
+  ) +
+  ggplot2::scale_colour_manual(
+    values = c("1" = "black", "0" = "red")
+  ) +
+  ggplot2::scale_shape_manual(
+    values = c("1" = 20, "0" = 13)
+  ) +
+  ggplot2::coord_quickmap(
+    xlim = c(x_lim[1], x_lim[2]),
+    ylim = c(y_lim[1], y_lim[2])
+  ) +
+  ggplot2::labs(
+    title = paste0("Predicted distribution of ", params$selected_species, " in Czechia"),
+    x = "Longitude",
+    y = "Latitude",
+    fill = "Predicted distribution",
+    colour = "observed occurences",
+    shape = "observed occurences"
+  ) +
+  theme_minimal()
+
+```

@@ -1,0 +1,4 @@
+* text=auto
+
+# The rendered report is stored byte for byte
+Outputs/Reports/*.html -text
